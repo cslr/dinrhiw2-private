@@ -38,15 +38,19 @@ namespace whiteice
     void setEvolution(const bool e){ populationEvolve = e; }
 
 
-    T getPopulationMeanReward(unsigned int& iterations, unsigned int& best_index, T& best_reward, T& mean_solution_against_reference) const;
-
-
+    T getPopulationMeanReward(unsigned int& iterations, unsigned int& best_index,
+			      T& best_reward, T& mean_solution_against_reference) const;
+    
+    
     
     virtual bool estimateReward(const math::vertex<T>& x,
+				T& rx,
 				const std::vector< math::vertex<T> >& population,
+				const std::vector< T >& reputation,
 				T& reward) const = 0; // reward must be positive number >= 0
 
     virtual bool estimateMeanRewardReference(const math::vertex<T>& x, // mean reward against reference good standard solution
+					     const T& r,
 					     T& reward) const = 0;
 
     virtual unsigned int PARAMETER_DIMENSIONS() const = 0; // number of parameters in the model
@@ -64,6 +68,7 @@ namespace whiteice
 
     mutable std::mutex population_mutex; // population and rewards mutex
     std::vector< math::vertex<T> > population;
+    std::vector< T > reputation;
     std::vector< T > rewards;
     unsigned int iterations = 0;
 

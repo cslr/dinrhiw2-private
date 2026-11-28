@@ -16,18 +16,18 @@
 int main(int argc, char** argv)
 {
   const unsigned int TURNS = 200; // was: 200
-  const unsigned int HISTORY_LENGTH = 25;
+  const unsigned int HISTORY_LENGTH = 100; // was: 25
   
   unsigned int NUM_PLAYERS = 25; // 100 players
 
   if(argc > 1) NUM_PLAYERS = atoi(argv[1]);
   if(NUM_PLAYERS <= 0) NUM_PLAYERS = 25;
 
-  bool pop_evolution = true;
+  bool pop_evolution = false;
 
   if(argc > 2){
-    if(strcmp(argv[2], "-noevo") == 0)
-      pop_evolution = false;
+    if(strcmp(argv[2], "-evo") == 0)
+      pop_evolution = true;
     else{
       printf("Bad parameters\n");
       return -1;
@@ -55,7 +55,7 @@ int main(int argc, char** argv)
   
   while(true){
     sleep(1);
-    
+
     unsigned int iterations = 0;
     unsigned int best_index = 0;
     auto best_reward = whiteice::math::blas_real<float>(0.0f);
@@ -79,6 +79,7 @@ int main(int argc, char** argv)
 
       old_iterations = (int)iterations;
     }
+
   }
 
   es.stopOptimize();

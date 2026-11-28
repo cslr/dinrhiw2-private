@@ -25,19 +25,22 @@ namespace whiteice
 
     
     virtual bool estimateReward(const math::vertex<T>& x,
+				T& rx,
 				const std::vector< math::vertex<T> >& population,
+				const std::vector< T >& reputation,
 				T& reward) const; // reward must be positive number >= 0
 
     virtual bool estimateMeanRewardReference(const math::vertex<T>& x, // mean reward against reference good standard solution
+					     const T& r,
 					     T& reward) const;
 
     virtual unsigned int PARAMETER_DIMENSIONS() const; // number of parameters in the model
     
   private:
 
-    T game_ipd(const math::vertex<T>& x, const math::vertex<T>& y) const;
+    T game_ipd(const math::vertex<T>& x, T& rx, const math::vertex<T>& y, const T& ry) const;
 
-    T game_ipd_generous_tit_for_tat(const math::vertex<T>& x) const;
+    T game_ipd_generous_tit_for_tat(const math::vertex<T>& x, const T& rx) const;
 
     mutable std::mutex model_mutex;
     whiteice::nnetwork<T> model; // used to calculate responses given

@@ -11,7 +11,7 @@ namespace whiteice
   IPD_ES<T>::IPD_ES(const unsigned int _TURNS,
 		    const unsigned int _HISTORY_LENGTH) :
     TURNS(_TURNS), HISTORY_LENGTH(_HISTORY_LENGTH)
-  {
+ {
     assert(TURNS > 0);
     assert(HISTORY_LENGTH > 0);
 
@@ -20,9 +20,10 @@ namespace whiteice
     // input = [history of own play (10 elements -1,+1) and history of opponent play (10 elements, -1, +1)], no-value = 0
     // output = [dimension=1: < 0 defect, >= 0 co-operate]
 
-    arch.push_back(2*HISTORY_LENGTH);
-    arch.push_back(10);
-    arch.push_back(10);
+    arch.push_back(2*HISTORY_LENGTH + 1);
+    arch.push_back(30);
+    arch.push_back(30);
+    arch.push_back(30);
     arch.push_back(1);
 
     whiteice::nnetwork<T> nn(arch, whiteice::nnetwork<T>::rectifier);
@@ -47,7 +48,9 @@ namespace whiteice
   
   template <typename T>
   bool IPD_ES<T>::estimateReward(const math::vertex<T>& x,
+				 T& rx,
 				 const std::vector< math::vertex<T> >& population,
+				 const std::vector< T >& reputation,
 				 T& reward) const // reward must be positive number >= 0
   {
     reward = T(0.0f);
@@ -58,8 +61,10 @@ namespace whiteice
       reward = T(-1.0f);
       return false;
     }
-
+    
     const unsigned int N_SEARCH_SIZE = population.size() < 50 ? population.size() : 50;
+    
+    std::vector<T> r;
     
     for(unsigned int n=0;n<N_SEARCH_SIZE;n++){
       const unsigned int index =
@@ -70,19 +75,22 @@ namespace whiteice
 	return false;
       }
 
-      T r;
+      T rew;
+      T r_init = rx;
       
       //if(rng.uniformf() > 0.50f)
-      r = game_ipd(x, population[index]);
-	//else
-	//r = game_ipd(population[index], x);
+      rew = game_ipd(x, r_init, population[index], reputation[index]);
+      //else
+      //r = game_ipd(population[index], x);
 
-      if(r < T(0.0)){
+      r.push_back(r_init);
+
+      if(rew < T(0.0)){
 	reward = T(-1.0f);
 	return false;
       }
       
-      reward += r;
+      reward += rew;
     }
 
     // const unsigned int psize = population.size() < 10 ? population.size() : 10;
@@ -90,12 +98,20 @@ namespace whiteice
     
     reward /= psize;
 
+    rx = T(0.0f);
+
+    for(unsigned int i=0;i<r.size();i++)
+      rx += r[i];
+
+    rx /= r.size();
+
     return true;
   }
 
 
   template <typename T>
   bool IPD_ES<T>::estimateMeanRewardReference(const math::vertex<T>& x, // mean reward against reference good standard solution
+					      const T& r,
 					      T& reward) const
   {
     reward = T(0.0f);
@@ -110,8 +126,8 @@ namespace whiteice
       return false;
     }
     
-    for(unsigned int n=0;n<N;n++){
-      T r = game_ipd_generous_tit_for_tat(x);
+    for(unsigned int n=0;n<N;n++){      
+      T r = game_ipd_generous_tit_for_tat(x, r);
 
       if(r < T(0.0)){
 	reward = T(-1.0f);
@@ -130,7 +146,8 @@ namespace whiteice
 
   
   template <typename T>
-  T IPD_ES<T>::game_ipd(const math::vertex<T>& x, const math::vertex<T>& y) const
+  T IPD_ES<T>::game_ipd(const math::vertex<T>& x, T& rx,
+			const math::vertex<T>& y, const T& ry) const
   {
     model_mutex.lock();
 
@@ -154,10 +171,11 @@ namespace whiteice
 
     xaction.resize(1);
     yaction.resize(1);
-    hx.resize(2*HISTORY_LENGTH);
-    hy.resize(2*HISTORY_LENGTH);
+    hx.resize(2*HISTORY_LENGTH + 1);
+    hy.resize(2*HISTORY_LENGTH + 1);
 
     T reward = T(0.0f);
+    T repx = T(0.0f);
 
     for(unsigned int t=0;t<TURNS;t++){
 
@@ -170,12 +188,15 @@ namespace whiteice
 	  hx[HISTORY_LENGTH+i] = yhistory[i];
 	
 	for(unsigned int i=0;i<HISTORY_LENGTH;i++)
-	  hx[i] = yhistory[i];
+	  hy[i] = yhistory[i];
 	
 	for(unsigned int i=0;i<HISTORY_LENGTH;i++)
 	  hy[HISTORY_LENGTH+i] = xhistory[i];
       }
 
+      hx[2*HISTORY_LENGTH] = ry;
+      hy[2*HISTORY_LENGTH] = rx;
+      
       // calculates model responses
       {
 	if(xmodel.calculate(hx, xaction) == false) return T(-1.0f);
@@ -190,12 +211,14 @@ namespace whiteice
       if(yaction[0] < (2.0f*rng.uniformf() - 1.0f)) yaction[0] = -1.0f;
       else yaction[0] = +1.0f;
       
-
+      
       if(xaction[0] < 0.0f) xaction[0] = -1.0f;
       else if(xaction[0] >= 0.0f) xaction[0] = +1.0f;
       if(yaction[0] < 0.0f) yaction[0] = -1.0f;
       else if(yaction[0] >= 0.0f) yaction[0] = +1.0f;
-
+      
+      if(xaction[0] > 0.0f) repx++; // co-operation counter is increased
+      
       // assigns rewards based on co-operation/defect choices (x is the player) [prison's dilemma rewards!]
       {	
 	if(xaction[0] >= T(0.0f) && yaction[0] >= T(0.0f)){ // both x and y co-operate
@@ -211,27 +234,31 @@ namespace whiteice
 	  reward += T(1.0f);
 	}
       }
-
+      
       // updates histories
       {
 	for(unsigned int i=0;i<(HISTORY_LENGTH-1);i++)
 	  xhistory[i] = xhistory[i+1];
 	
 	xhistory[HISTORY_LENGTH-1] = (xaction[0] >= T(0.0f)) ? T(1.0f) : T(-1.0f);
-
+	
 	for(unsigned int i=0;i<(HISTORY_LENGTH-1);i++)
 	  yhistory[i] = yhistory[i+1];
 	
 	yhistory[HISTORY_LENGTH-1] = (yaction[0] >= T(0.0f)) ? T(1.0f) : T(-1.0f);
       }
     }
+
+    repx /= TURNS;
+    rx = repx;
+    
     
     return reward/TURNS;
   }
 
 
   template <typename T>
-  T IPD_ES<T>::game_ipd_generous_tit_for_tat(const math::vertex<T>& x) const
+  T IPD_ES<T>::game_ipd_generous_tit_for_tat(const math::vertex<T>& x, const T& rx) const
   {
     model_mutex.lock();
 
@@ -253,8 +280,8 @@ namespace whiteice
 
     xaction.resize(1);
     yaction.resize(1);
-    hx.resize(2*HISTORY_LENGTH);
-    hy.resize(2*HISTORY_LENGTH);
+    hx.resize(2*HISTORY_LENGTH + 1);
+    hy.resize(2*HISTORY_LENGTH + 1);
 
     T reward = T(0.0f);
 
@@ -269,11 +296,14 @@ namespace whiteice
 	  hx[HISTORY_LENGTH+i] = yhistory[i];
 	
 	for(unsigned int i=0;i<HISTORY_LENGTH;i++)
-	  hy[i] = yhistory[i];
+	  hx[i] = yhistory[i];
 	
 	for(unsigned int i=0;i<HISTORY_LENGTH;i++)
 	  hy[HISTORY_LENGTH+i] = xhistory[i];
       }
+
+      hx[2*HISTORY_LENGTH] = T(0.5); // (assumes tit-for-tat reputation of the opponent is 0.5) [WRONG]
+      hy[2*HISTORY_LENGTH] = rx;
 
       // calculates model responses
       {
@@ -348,7 +378,11 @@ namespace whiteice
   {
     std::lock_guard<std::mutex> lock(model_mutex);
 
-    return model.exportdatasize();
+    auto r = model.exportdatasize();
+
+    // std::cout << "IPD_ES: " << r << std::endl;
+
+    return r;
   }
   
 

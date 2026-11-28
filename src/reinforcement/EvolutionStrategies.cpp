@@ -13,6 +13,7 @@ namespace whiteice
     POPULATION_DIMENSIONS = 0;
 
     running = false;
+    es_thread = nullptr;
   }
 
   
@@ -43,9 +44,9 @@ namespace whiteice
     std::lock_guard<std::mutex> lock(thread_mutex);
 
     if(es_thread != nullptr) return false; // already running
-
-    //std::cout << "startOptimize() started" << std::endl;
-    //fflush(stdout);
+    
+    std::cout << "startOptimize() started" << std::endl;
+    fflush(stdout);
 
     // generate population of N agents
     {
@@ -56,6 +57,7 @@ namespace whiteice
       if(POPULATION_DIMENSIONS <= 0) return false;
       
       population.clear();
+      reputation.clear();
       rewards.clear();
       
       for(unsigned int n=0;n<N;n++){
@@ -63,18 +65,37 @@ namespace whiteice
 	x.resize(POPULATION_DIMENSIONS);
 	rng.normal(x);
 	population.push_back(x);
+	
+	reputation.push_back(0.5);
       }
 
       //std::cout << "startOptimize() init 1" << std::endl;
       //fflush(stdout);
 
+      auto rep = reputation;
+
+      //std::cout << N << std::endl;
+      //std::cout << reputation.size() << std::endl;
+
+      rewards.resize(N);
+
       for(unsigned int n=0;n<N;n++){
 	T reward = T(0.0);
-	if(this->estimateReward(population[n], population, reward) == false)
+	T r = rep[n];
+	auto p = population[n];
+	
+	if(this->estimateReward(p, r, population, reputation, reward) == false)
 	  return false;
 
-	rewards.push_back(reward);
+	//std::cout << reward << std::endl;
+	//std::cout << rewards.size() << std::endl;
+	//std::cout << r << std::endl;
+	
+	rewards[n] = reward;
+	rep[n] = r;
       }
+
+      reputation = rep;
 
       //std::cout << "startOptimize() init 2" << std::endl;
       //fflush(stdout);
@@ -162,7 +183,7 @@ namespace whiteice
 
     iterations_ = this->iterations;
 
-    if(estimateMeanRewardReference(population[best_index], mean_solution_against_reference) == false)
+    if(estimateMeanRewardReference(population[best_index], reputation[best_index], mean_solution_against_reference) == false)
       mean_solution_against_reference = T(-1.0f);
 
     best_index_ = best_index;
@@ -186,18 +207,19 @@ namespace whiteice
     //fflush(stdout);
 
     T previous_R_mean = T(0.0f);
-    
+
     while(running){
-      
+
       population_mutex.lock();
-      
+
+      auto& rep = reputation;
       const auto pop = population;
       auto pop2 = population;
       auto rew2 = rewards;
 
       population_mutex.unlock();
 
-      const unsigned int K = pop2[0].size(); // was: 33, 100 searched samples around current solution
+      const unsigned int K = 1000; // pop2[0].size(); // was: 33, 100 searched samples around current solution
 
       T cur_sigma = T(0.0f);
 
@@ -239,6 +261,7 @@ namespace whiteice
       for(unsigned int n=0;n<pop.size();n++){
 	
 	const auto& x = pop[n];
+	auto r = rep[n];
 
 	std::multimap<T, math::vertex<T> > reward_noise;
 	std::mutex reward_noise_mutex;
@@ -252,10 +275,11 @@ namespace whiteice
 	  noise *= (sigma);
 
 	  T reward = T(0.0f);
+	  T rr = r;
 
 	  const auto y = x + noise;
 
-	  if(estimateReward(y, pop, reward)){
+	  if(estimateReward(y, rr, pop, rep, reward)){
 	    if(reward >= T(0.0f)){
 	      std::lock_guard<std::mutex> lock(reward_noise_mutex);
 	      
@@ -269,7 +293,7 @@ namespace whiteice
 
 	  const auto y2 = x - noise;
 
-	  if(estimateReward(y2, pop, reward)){
+	  if(estimateReward(y2, rr, pop, rep, reward)){
 	    if(reward >= T(0.0f)){
 	      std::lock_guard<std::mutex> lock(reward_noise_mutex);
 	      
@@ -312,35 +336,42 @@ namespace whiteice
 	    grad += ((p.first-r_mean)/((r_std+r_epsilon)*T((float)reward_noise.size())))*p.second/sigma;
 	  }
 	  
-	  const auto new_x = x + lrate*grad; // increase reward/fitness
+	  const auto new_x = x + lrate*grad; // increase reward/fitness (+) => not (-)
 	  
 	  pop2[n] = new_x;
 	}
       }
 
+      auto rep2 = rep;
 
 #pragma omp parallel for
       for(unsigned int n=0;n<pop2.size();n++){
 	const auto& new_x = pop2[n];
+	auto r = rep[n];
 	
 	T reward = T(0.0f);
 	
-	if(estimateReward(new_x, pop2, reward)){
+	if(estimateReward(new_x, r, pop2, rep, reward)){
 	  //if(reward >= T(0.0f) && rew3[n] < reward && (rng.uniformf() < 0.95f)){ // 95% chance of updating the parameters
 	  if(reward >= T(0.0f)){
 	    pop2[n] = new_x;
 	    rew2[n] = reward;
+	    rep2[n] = r;
 	  }
 	}
 	
       }
 
+      rep = rep2;
+
       // keep (1-p)% of the top reward population and drop p% worst results which are replaced by top p% solutions
       if(pop2.size() >= 3 && populationEvolve){	
 	std::multimap<T, math::vertex<T> > evopop;
+	std::multimap<T, T> evorep;
 
 	for(unsigned int i=0;i<pop2.size();i++){
 	  evopop.insert(std::pair<T, math::vertex<T> >(rew2[i], pop2[i]));
+	  evorep.insert(std::pair<T, T>(rew2[i], rep[i]));
 	}
 
 	unsigned int REPLACE = (pop2.size()*evo_rate.c[0]);
@@ -349,20 +380,32 @@ namespace whiteice
 
 	for(unsigned int r=0;r<REPLACE;r++){ // removes REPLACE worst ones from the solution
 	  evopop.erase(evopop.begin());
+	  evorep.erase(evorep.begin());
 	}
 
 	
 	auto best_iter  = evopop.rbegin();
 	std::multimap<T, math::vertex<T> > added;
 
+	auto best_iter2 = evorep.rbegin();
+	std::multimap<T, T> added2;
+
 	for(unsigned int r=0;r<REPLACE;r++){
 	  added.insert(std::pair<T, math::vertex<T> >(best_iter->first, best_iter->second));
+	  added2.insert(std::pair<T, T>(best_iter2->first, best_iter2->second));
 	  best_iter++;
+	  best_iter2++;
 	}
 
 	for(const auto& it : added){
-	  // std::cout << "add: " << it->first << std::endl;
+	  //std::cout << "add: " << it.first << std::endl;
 	  evopop.insert(std::pair<T, math::vertex<T> >(it.first, it.second));
+	  // evopop.insert(*it);
+	}
+
+	for(const auto& it : added2){
+	  // std::cout << "add: " << it->first << std::endl;
+	  evorep.insert(std::pair<T, T>(it.first, it.second));
 	  // evopop.insert(*it);
 	}
 
@@ -374,7 +417,15 @@ namespace whiteice
 	  pop2[counter] = p.second;
 
 	  counter++;
-	}	
+	}
+
+	counter = 0;
+	
+	for(auto& p : evorep){
+	  rep[counter] = p.second;
+
+	  counter++;
+	}
 	
       }
 
@@ -384,6 +435,7 @@ namespace whiteice
 	iterations++;
 	population = pop2;
 	rewards = rew2;
+	reputation = rep;	
       }
       
     }
